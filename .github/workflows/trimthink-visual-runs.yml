@@ -1,0 +1,93 @@
+name: Trimthink engineering visual runs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trimthink-visual-run
+  cancel-in-progress: false
+
+jobs:
+  generate-and-push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out private engineering source
+        uses: actions/checkout@v4
+        with:
+          repository: fumbasiyabongajason-ux/MINEVisiuals
+          ref: work/3d-multimedia-production-plan
+          token: ${{ secrets.MINEVISUALS_TOKEN }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Install Blender runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxxf86vm1 libxfixes3 libxi6 libxkbcommon0 \
+            libgl1 libegl1 libglx0 libsm6 libxrender1 libxext6 \
+            libxrandr2 libxinerama1 libxcursor1
+
+      - name: Set up Python and uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+          enable-cache: false
+
+      - name: Validate machine-family source
+        working-directory: source
+        run: python3 scripts/validate_machine_family_sources.py
+
+      - name: Generate UG-RBT-001 coordinated package
+        working-directory: source
+        run: uv run --python 3.11 --with bpy==4.2.0 python tools/visual_batch/build_ug_rbt_001_package.py
+
+      - name: Generate M-02 to M-05 machine-family models
+        working-directory: source
+        run: uv run --python 3.11 --with bpy==4.2.0 python tools/visual_batch/build_machine_family_concepts.py
+
+      - name: Verify core 3D deliverables
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s rendered/3d-models/UG-RBT-001/MV-3D-004_UG-RBT-001_complete_concept_R0.2.glb
+          test -s rendered/3d-models/UG-RBT-001/MV-3D-004_UG-RBT-001_complete_concept_R0.2.blend
+          test -s rendered/3d-models/UG-RBT-001/ASSET_STATUS.md
+          for family in M-02 M-03 M-04 M-05; do
+            test -s "rendered/3d-models/${family}/MV-3D-${family}_concept_R0.1.glb"
+            test -s "rendered/3d-models/${family}/MV-3D-${family}_concept_R0.1.blend"
+            test -s "rendered/3d-models/${family}/ASSET_STATUS.md"
+            for view in FRONT SIDE TOP; do
+              test -s "rendered/cad/machine-families/${family}/MV-CAD-${family}_${view}_CONCEPT_R0.1.svg"
+            done
+            for view in 01_three_quarter 02_front 03_side; do
+              test -s "rendered/renders/machine-families/${family}/MV-IMG-${family}_${view}_R0.1.png"
+            done
+          done
+          echo "TRIMTHINK_CORE_3D_OUTPUTS_VERIFIED"
+
+      - name: Commit generated assets to the private repository
+        working-directory: source
+        env:
+          TARGET_BRANCH: work/3d-multimedia-production-plan
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add rendered/3d-models/UG-RBT-001/
+          git add rendered/cad/UG-RBT-001/
+          git add rendered/renders/UG-RBT-001/
+          git add rendered/3d-models/M-02/ rendered/3d-models/M-03/ rendered/3d-models/M-04/ rendered/3d-models/M-05/
+          git add rendered/cad/machine-families/ rendered/renders/machine-families/
+          if git diff --cached --quiet; then
+            echo "No generated asset changes to commit."
+          else
+            git commit -m "Generate coordinated Trimthink 3D engineering concepts"
+            git push origin "HEAD:${TARGET_BRANCH}"
+          fi
